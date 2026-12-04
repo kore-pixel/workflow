@@ -67,21 +67,33 @@ function mountTasks() {
       <div class="row">
         <label class="pill pill-input">${ICON.cal}<input type="date" id="tDate" value="${V.date}"></label>
         <label class="pill pill-input">${ICON.clock}<input type="time" id="tTime"><button type="button" class="mini" id="tTimeClear" hidden aria-label="시간 지우기">${ICON.x}</button></label>
-        <span class="grow"></span>
-        <button class="pill primary" type="submit">${ICON.plus}추가</button>
       </div>
+      <div class="row">
+        <label class="lab" for="tAlarm">알림 시각</label>
+        <input class="field" type="datetime-local" id="tAlarm" aria-label="할 일 알림 시각">
+        <button class="pill small" type="button" id="btnNotify">알림 허용</button>
+        <button class="mini" type="button" id="tAlarmClear" aria-label="알림 시각 지우기">${ICON.x}</button>
+      </div>
+      <div class="hint">설정한 시각에 이 기기로 알림을 보내요. 알림 권한을 허용해 주세요.</div>
+      <div class="row"><span class="grow"></span><button class="pill primary" type="submit">${ICON.plus}추가</button></div>
     </form>
     <div id="taskList" class="stack"></div>`;
   const time = $('#tTime');
   time.oninput = () => { $('#tTimeClear').hidden = !time.value; };
   $('#tTimeClear').onclick = () => { time.value = ''; $('#tTimeClear').hidden = true; };
-  $('#taskForm').onsubmit = e => {
+  $('#tAlarmClear').onclick = () => { $('#tAlarm').value = ''; };
+  $('#btnNotify').onclick = enableNotifications;
+  $('#taskForm').onsubmit = async e => {
     e.preventDefault();
     const title = $('#tTitle').value.trim();
     if (!title) { $('#tTitle').focus(); return; }
     const date = $('#tDate').value, tm = time.value;
-    P.addTask({ title, date, time: tm });
-    $('#tTitle').value = ''; time.value = ''; $('#tTimeClear').hidden = true;
+    const alarmAt = localInputToMs($('#tAlarm').value);
+    if (alarmAt && alarmAt <= Date.now()) { P.toast('알림 시각은 현재보다 뒤로 설정해 주세요'); return; }
+    if (alarmAt && !(await ensureAlarmReady())) return;
+    const created = P.addTask({ title, date, time: tm, alarmAt });
+    if (alarmAt) await syncTaskAlarm(created);
+    $('#tTitle').value = ''; time.value = ''; $('#tTimeClear').hidden = true; $('#tAlarm').value = '';
     if (date && date !== V.date) P.toast(`${fmtDateShort(date)} 할 일에 추가했어요`);
     else if (!date) P.toast('날짜 없는 할 일에 추가했어요');
     $('#tTitle').focus();
@@ -89,7 +101,7 @@ function mountTasks() {
   $('#taskList').onclick = e => {
     const a = e.target.closest('[data-act]'); if (!a) return;
     const id = a.closest('[data-id]').dataset.id;
-    if (a.dataset.act === 'toggle') P.toggleTask(id);
+    if (a.dataset.act === 'toggle') { P.toggleTask(id); syncTaskAlarm(P.task(id)); }
     else if (a.dataset.act === 'edit') openTaskSheet(id);
     else if (a.dataset.act === 'timer') startTimerFor(id);
   };
@@ -101,6 +113,7 @@ function taskRow(t, showDate) {
   if (t.time) meta.push(`<span>${ICON.clock}${esc(t.time)}</span>`);
   const f = P.focusSec(t.id);
   if (f >= 60) meta.push(`<span>${ICON.tTimer}${fmtDur(f)}</span>`);
+  if (t.alarmAt && !t.alarmNotifiedAt) meta.push(`<span>${ICON.clock}알림 ${esc(fmtAlarm(t.alarmAt))}</span>`);
   if (t.memo) meta.push(`<span>${ICON.note}메모</span>`);
   return `<div class="task ${t.done ? 'done' : ''}" data-id="${esc(t.id)}">
     <button class="check" data-act="toggle" aria-label="완료 표시">${ICON.check}</button>
@@ -146,6 +159,9 @@ function openTaskSheet(id) {
       <label class="pill pill-input">${ICON.cal}<input type="date" id="eDate" value="${esc(t.date)}"><button type="button" class="mini" id="eDateClear" aria-label="날짜 지우기">${ICON.x}</button></label>
       <label class="pill pill-input">${ICON.clock}<input type="time" id="eTime" value="${esc(t.time)}"><button type="button" class="mini" id="eTimeClear" aria-label="시간 지우기">${ICON.x}</button></label>
     </div>
+    <label class="lab" for="eAlarm">알림 시각</label>
+    <input class="field" type="datetime-local" id="eAlarm" value="${esc(msToLocalInput(t.alarmAt || 0))}">
+    <div class="row"><button class="pill small" type="button" id="eNotify">알림 허용</button><button class="pill small" type="button" id="eAlarmClear">알림 해제</button></div>
     <textarea class="field" id="eMemo" placeholder="메모 (To Do 메모란에도 들어가요)">${esc(t.memo)}</textarea>
     ${focus >= 60 ? `<div class="hint">지금까지 집중한 시간 <b>${fmtDur(focus)}</b></div>` : ''}
     <div class="row nw">
@@ -155,11 +171,17 @@ function openTaskSheet(id) {
     </div>`, b => {
     $('#eDateClear', b).onclick = () => { $('#eDate', b).value = ''; $('#eTime', b).value = ''; };
     $('#eTimeClear', b).onclick = () => { $('#eTime', b).value = ''; };
-    $('[data-del]', b).onclick = () => { if (confirm('이 할 일을 삭제할까요?')) { P.deleteTask(id); closeSheet(); } };
-    $('[data-save]', b).onclick = () => {
+    $('#eAlarmClear', b).onclick = () => { $('#eAlarm', b).value = ''; };
+    $('#eNotify', b).onclick = enableNotifications;
+    $('[data-del]', b).onclick = () => { if (confirm('이 할 일을 삭제할까요?')) { P.deleteTask(id); syncTaskAlarm({ id, done: true, deleted: true }); closeSheet(); } };
+    $('[data-save]', b).onclick = async () => {
       const title = $('#eTitle', b).value.trim();
       if (!title) { $('#eTitle', b).focus(); return; }
-      P.updateTask(id, { title, date: $('#eDate', b).value, time: $('#eTime', b).value, memo: $('#eMemo', b).value.trim() });
+      const alarmAt = localInputToMs($('#eAlarm', b).value);
+      if (alarmAt && alarmAt <= Date.now()) { P.toast('알림 시각은 현재보다 뒤로 설정해 주세요'); return; }
+      if (alarmAt && !(await ensureAlarmReady())) return;
+      P.updateTask(id, { title, date: $('#eDate', b).value, time: $('#eTime', b).value, memo: $('#eMemo', b).value.trim(), alarmAt });
+      await syncTaskAlarm(P.task(id));
       closeSheet();
     };
   });
@@ -172,6 +194,147 @@ function startTimerFor(id) {
   }
   V.date = todayStr();
   setTab('timer');
+}
+
+/* ═════════════ 할 일 알림 ═════════════ */
+let alarmCheckBusy = false;
+function localInputToMs(value) {
+  if (!value) return 0;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+function msToLocalInput(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fmtAlarm(ms) {
+  const d = new Date(ms);
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+async function ensureNotificationPermission() {
+  if (!('Notification' in window)) { P.toast('이 브라우저는 알림을 지원하지 않아요'); return false; }
+  if (Notification.permission === 'granted') return true;
+  if (Notification.permission === 'denied') { P.toast('브라우저 설정에서 이 사이트의 알림을 허용해 주세요'); return false; }
+  try {
+    const result = await Notification.requestPermission();
+    if (result === 'granted') { P.toast('알림을 허용했어요'); return true; }
+    P.toast('알림 권한이 허용되지 않았어요');
+  } catch (e) { P.toast('알림 권한을 요청하지 못했어요'); }
+  return false;
+}
+const PUSH_API = String((window.PLANNER_CONFIG && window.PLANNER_CONFIG.pushApiUrl) || '').replace(/\/$/, '');
+let pushReady = false;
+let pushPublicKey = '';
+let pushSetupBusy = false;
+
+function base64UrlToBytes(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+async function pushApi(path, body) {
+  if (!PUSH_API) throw new Error('Cloudflare Worker 주소가 config.js에 설정되지 않았어요');
+  if (!P.sync.isSignedIn()) throw new Error('서버 푸시를 사용하려면 먼저 설정에서 Microsoft 로그인을 해 주세요');
+  const token = await P.sync.token();
+  const res = await fetch(PUSH_API + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* 응답 본문 없음 */ }
+  if (!res.ok) throw new Error(data.error || `푸시 서버 오류 (${res.status})`);
+  return data;
+}
+async function ensurePushReady() {
+  if (pushReady) return true;
+  if (pushSetupBusy) return false;
+  pushSetupBusy = true;
+  try {
+    if (!PUSH_API) throw new Error('config.js에 Cloudflare Worker 주소를 먼저 입력해 주세요');
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('이 브라우저는 웹 푸시를 지원하지 않아요');
+    if (!await ensureNotificationPermission()) return false;
+    if (!P.sync.isSignedIn()) throw new Error('먼저 설정에서 Microsoft 로그인을 해 주세요');
+    const registration = await navigator.serviceWorker.register('sw.js');
+    const config = await pushApi('/config');
+    if (!config.vapidPublicKey) throw new Error('서버의 VAPID 공개 키가 설정되지 않았어요');
+    pushPublicKey = config.vapidPublicKey;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: base64UrlToBytes(pushPublicKey)
+      });
+    }
+    await pushApi('/subscribe', subscription.toJSON());
+    pushReady = true;
+    localStorage.setItem('planner.pushReady', '1');
+    P.toast('이 기기의 푸시 알림을 등록했어요');
+    return true;
+  } catch (e) {
+    pushReady = false;
+    localStorage.removeItem('planner.pushReady');
+    P.toast(e.message || '푸시 알림 설정에 실패했어요');
+    return false;
+  } finally { pushSetupBusy = false; }
+}
+async function ensureAlarmReady() {
+  if (PUSH_API) return ensurePushReady();
+  return ensureNotificationPermission();
+}
+async function syncTaskAlarm(task) {
+  if (!PUSH_API || !pushReady || !task || !task.id) return;
+  try {
+    await pushApi('/alarms', {
+      taskId: String(task.id),
+      title: String(task.title || '할 일').slice(0, 120),
+      alarmAt: Number(task.alarmAt) || 0,
+      enabled: !!(task.alarmAt && !task.done && !task.deleted && Number(task.alarmAt) > Date.now())
+    });
+  } catch (e) { P.toast(`서버 알림 저장 실패: ${e.message}`); }
+}
+async function syncAllTaskAlarms() {
+  if (!pushReady) return;
+  for (const task of P.S.tasks) {
+    if (task.alarmAt) await syncTaskAlarm(task);
+  }
+}
+async function enableNotifications() {
+  if (PUSH_API) {
+    if (await ensurePushReady()) await syncAllTaskAlarms();
+  } else {
+    const ok = await ensureNotificationPermission();
+    if (ok) checkTaskAlarms();
+  }
+}
+async function deliverTaskAlarm(task) {
+  const title = '할 일 시간이 되었어요';
+  const options = { body: task.title || '설정한 할 일의 제한시간이 끝났어요', tag: `planner-task-${task.id}`, renotify: false, data: { taskId: task.id } };
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.showNotification) { await reg.showNotification(title, options); return; }
+    }
+  } catch (e) { /* 브라우저 알림으로 대체 */ }
+  try { new Notification(title, options); } catch (e) { P.toast(`시간 종료: ${options.body}`); }
+}
+async function checkTaskAlarms() {
+  // Cloudflare가 예약을 관리하므로 서버 푸시가 등록된 기기에서는 로컬 발송을 중복 실행하지 않음
+  if (PUSH_API && (pushReady || localStorage.getItem('planner.pushReady') === '1')) return;
+  if (alarmCheckBusy || !('Notification' in window) || Notification.permission !== 'granted') return;
+  alarmCheckBusy = true;
+  try {
+    const now = Date.now();
+    const due = P.liveTasks().filter(t => !t.done && t.alarmAt && !t.alarmNotifiedAt && Number(t.alarmAt) <= now);
+    for (const task of due) {
+      task.alarmNotifiedAt = now;
+      P.touch(task); P.save({ silent: true });
+      await deliverTaskAlarm(task);
+    }
+    if (due.length && V.tab === 'tasks') refreshTasks();
+  } finally { alarmCheckBusy = false; }
 }
 
 /* ═════════════ 타이머 ═════════════ */
@@ -455,7 +618,7 @@ function openEntrySheet(id) {
     $('#xCats', b).onclick = ev => { const x = ev.target.closest('[data-cat]'); if (x) { cat = x.dataset.cat; draw(); } };
     $('#xAmount', b).oninput = ev => { const d = ev.target.value.replace(/\D/g, '').slice(0, 10); ev.target.value = d ? Number(d).toLocaleString('ko-KR') : ''; };
     $('[data-del]', b).onclick = () => { if (confirm('이 내역을 삭제할까요?')) { P.deleteEntry(id); closeSheet(); } };
-    $('[data-save]', b).onclick = () => {
+    $('[data-save]', b).onclick = async () => {
       const amount = parseInt($('#xAmount', b).value.replace(/\D/g, ''), 10);
       if (!amount) { $('#xAmount', b).focus(); return; }
       P.updateEntry(id, { type, categoryId: cat, amount, date: $('#xDate', b).value || e.date, memo: $('#xMemo', b).value.trim() });
@@ -609,11 +772,16 @@ function boot() {
   P.sync.listeners.push(() => { updateChrome(); if (V.tab === 'settings') refreshSettings(); });
 
   setTab('tasks');
+  const openedTaskId = new URLSearchParams(location.search).get('taskId');
+  if (openedTaskId) { const openedTask = P.task(openedTaskId); if (openedTask) openTaskSheet(openedTaskId); }
   if (P.T.running) requestWake();
 
-  P.sync.init().then(() => {
+  P.sync.init().then(async () => {
     updateChrome(); if (V.tab === 'settings') refreshSettings();
     if (P.sync.isSignedIn() && P.ST.autoSync) P.syncNow(true);
+    if (PUSH_API && P.sync.isSignedIn() && 'Notification' in window && Notification.permission === 'granted' && localStorage.getItem('planner.pushReady') === '1') {
+      if (await ensurePushReady()) await syncAllTaskAlarms();
+    }
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -622,6 +790,18 @@ function boot() {
   window.addEventListener('online', () => { if (P.sync.isSignedIn() && P.ST.autoSync) P.syncNow(true); });
   setInterval(() => { if (document.visibilityState === 'visible' && P.sync.isSignedIn() && P.ST.autoSync) P.syncNow(true); }, 5 * 60 * 1000);
 
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    navigator.serviceWorker.register('sw.js').catch(() => { });
+    navigator.serviceWorker.addEventListener('message', e => {
+      if (e.data && e.data.type === 'planner-open-task') {
+        const task = P.task(e.data.taskId);
+        if (task) { V.date = task.date || todayStr(); setTab('tasks'); openTaskSheet(task.id); }
+      }
+    });
+  }
+  checkTaskAlarms();
+  setInterval(checkTaskAlarms, 15000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkTaskAlarms(); });
+  window.addEventListener('focus', checkTaskAlarms);
 }
 boot();

@@ -1,7 +1,7 @@
 'use strict';
 /* sync.js — Microsoft 로그인(MSAL) + To Do(Graph) 동기화 + OneDrive 앱 폴더(기기 간 데이터) */
 
-const SCOPES = ['Tasks.ReadWrite', 'Files.ReadWrite.AppFolder'];
+const SCOPES = ['Tasks.ReadWrite', 'Files.ReadWrite.AppFolder', 'User.Read'];
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const FILE_PATH = '/me/drive/special/approot:/planner-data.json';
 const FOCUS_RE = /\n*⏱ 집중 [^\n]*\s*$/;

@@ -74,7 +74,7 @@ function loadData() {
   }
   return j;
 }
-const CFG = Object.assign({ clientId: '', todoListName: '플래너' }, window.PLANNER_CONFIG || {});
+const CFG = Object.assign({ clientId: '', todoListName: '플래너', pushApiUrl: '' }, window.PLANNER_CONFIG || {});
 function loadSettings() {
   const s = readJSON(SKEY, {});
   return Object.assign({
@@ -100,12 +100,13 @@ P.touch = touch;
 /* ───────── 할 일 ───────── */
 P.liveTasks = () => P.S.tasks.filter(t => !t.deleted);
 P.task = id => P.S.tasks.find(t => t.id === id);
-P.addTask = ({ title, date = '', time = '', memo = '' }) => {
-  const t = touch({ id: uid(), title: title.trim(), date, time: date ? time : '', memo: memo.trim(), done: false, createdAt: Date.now(), todoId: '' });
+P.addTask = ({ title, date = '', time = '', memo = '', alarmAt = 0 }) => {
+  const t = touch({ id: uid(), title: title.trim(), date, time: date ? time : '', memo: memo.trim(), alarmAt: Number(alarmAt) || 0, alarmNotifiedAt: 0, done: false, createdAt: Date.now(), todoId: '' });
   P.S.tasks.push(t); P.save(); return t;
 };
 P.updateTask = (id, patch) => {
   const t = P.task(id); if (!t) return;
+  if (Object.prototype.hasOwnProperty.call(patch, 'alarmAt') && Number(patch.alarmAt) !== Number(t.alarmAt)) patch = Object.assign({}, patch, { alarmNotifiedAt: 0 });
   Object.assign(t, patch);
   if (!t.date) t.time = '';
   touch(t); P.save();

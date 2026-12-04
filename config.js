@@ -4,5 +4,6 @@
 // (클라이언트 ID는 비밀번호가 아니라서 공개 저장소에 올려도 괜찮아요.)
 window.PLANNER_CONFIG = {
   clientId: "",
-  todoListName: "플래너"   // Microsoft To Do에 만들어질 목록 이름
+  todoListName: "플래너",  // Microsoft To Do에 만들어질 목록 이름
+  pushApiUrl: ""            // Cloudflare Worker 주소 (배포 후 입력)
 };
